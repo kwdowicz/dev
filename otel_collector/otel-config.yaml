@@ -1,0 +1,37 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+  resource:
+    attributes:
+      - key: service.name
+        action: upsert
+        value: "dummy-app-edge" # Let's tag it so we know it came from edge
+
+exporters:
+  # 4. NEW: Forward to Central Collector
+  otlp/central:
+    endpoint: "otel-central:4317" # Uses Docker internal DNS name
+    tls:
+      insecure: true
+
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [batch, resource]
+      exporters: [debug, otlp/central]
+    
+    metrics:
+      receivers: [otlp]
+      processors: [batch, resource]
+      exporters: [debug, otlp/central]

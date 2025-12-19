@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 5s     # Scrape often for local dev (default is usually 1m)
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: 'otel-central'
+    static_configs:
+      # This assumes your collector container is named 'otel-collector'
+      # and is exposing the Prometheus exporter on port 8889
+      - targets: ['otel-central:8889']

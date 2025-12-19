@@ -1,0 +1,500 @@
+==============================================================================
+FILE NAME: docker-compose.yaml
+FILE PATH: C:\Users\KAWD\dev\DummyApp\docker-compose.yaml
+==============================================================================
+services:
+  dummy-app:
+    build: .
+    container_name: dummy-app-container
+    # Arguments passed to the application
+    command: ["-name", "container-instance-1"] 
+    environment:
+      # This points to your existing 'otel-collector' or 'otel-agent' service 
+      # on the shared network.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+    networks:
+      - monitoring-network
+
+# Connect to the existing external network
+networks:
+  monitoring-network:
+    external: true
+
+
+
+==============================================================================
+FILE NAME: Dockerfile
+FILE PATH: C:\Users\KAWD\dev\DummyApp\Dockerfile
+==============================================================================
+# Build Stage: Use SDK 9.0
+FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+WORKDIR /src
+COPY ["DummyApp.csproj", "./"]
+RUN dotnet restore "DummyApp.csproj"
+COPY . .
+RUN dotnet publish "DummyApp.csproj" -c Release -o /app/publish
+
+# Run Stage: Use Runtime 9.0
+FROM mcr.microsoft.com/dotnet/runtime:9.0
+WORKDIR /app
+COPY --from=build /app/publish .
+
+ENTRYPOINT ["dotnet", "DummyApp.dll"]
+
+
+
+==============================================================================
+FILE NAME: Program.cs
+FILE PATH: C:\Users\KAWD\dev\DummyApp\Program.cs
+==============================================================================
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;       // For Activity (Tracing)
+using System.Diagnostics.Metrics; // For Meter (Metrics)
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using OpenTelemetry;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Metrics;    // NEW: Needed for Metrics
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
+
+class Program
+{
+    // TRACING: The source of your spans (traces)
+    static readonly ActivitySource MyActivitySource = new ActivitySource("DummyApp");
+
+    // METRICS: The source of your numeric data
+    // Best practice: Create a single static Meter for your app
+    static readonly Meter MyMeter = new Meter("DummyApp", "1.0.0");
+
+    // METRICS INSTRUMENTS:
+    // 1. Counter: "How many times did X happen?" (Good for throughput/rates)
+    static readonly Counter<long> JobCounter = MyMeter.CreateCounter<long>(
+        "jobs_processed_total", 
+        description: "Total number of jobs processed");
+
+    // 2. Histogram: "What is the distribution of X?" (Good for latency/duration)
+    static readonly Histogram<double> JobDuration = MyMeter.CreateHistogram<double>(
+        "job_duration_seconds", 
+        unit: "s", 
+        description: "Distribution of job execution duration");
+
+    static async Task Main(string[] args)
+    {
+        // --- 1. Configuration & Args ---
+        string instanceName = "unnamed";
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "-name" && i + 1 < args.Length) instanceName = args[i + 1];
+        }
+
+        // Handle OTLP Endpoint (Environment Variable -> Localhost fallback)
+        string otelEndpoint = Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT") 
+                              ?? "http://localhost:4317";
+
+        Console.WriteLine($"Starting Service: DummyApp | Instance: {instanceName} | Endpoint: {otelEndpoint}");
+
+        // --- 2. Resource Definition ---
+        var resourceBuilder = ResourceBuilder.CreateDefault()
+            .AddService(serviceName: "DummyApp", serviceInstanceId: instanceName);
+
+        // --- 3. Setup Tracing ---
+        using var tracerProvider = Sdk.CreateTracerProviderBuilder()
+            .SetResourceBuilder(resourceBuilder)
+            .AddSource("DummyApp")
+            .AddOtlpExporter(opts => opts.Endpoint = new Uri(otelEndpoint))
+            .Build();
+
+        // --- 4. Setup Metrics (NEW) ---
+        using var meterProvider = Sdk.CreateMeterProviderBuilder()
+            .SetResourceBuilder(resourceBuilder)
+            .AddMeter("DummyApp") // Must match the name of the static Meter above
+            .AddOtlpExporter(opts => opts.Endpoint = new Uri(otelEndpoint))
+            .Build();
+
+        // --- 5. Setup Logging ---
+        using var loggerFactory = LoggerFactory.Create(builder =>
+        {
+            builder.AddOpenTelemetry(options =>
+            {
+                options.SetResourceBuilder(resourceBuilder);
+                options.IncludeScopes = true;
+                options.AddOtlpExporter(otlp => otlp.Endpoint = new Uri(otelEndpoint));
+                options.AddConsoleExporter(); 
+            });
+        });
+
+        var logger = loggerFactory.CreateLogger<Program>();
+        var random = new Random();
+
+        // --- 6. The Main Loop (Simulating Traffic) ---
+        Console.WriteLine("--------------------------------------------------");
+        Console.WriteLine("Generating randomized traffic (Metrics + Traces)...");
+
+        // We will simulate 3 different "Endpoints" or "Job Types"
+        string[] jobTypes = { "checkout", "api-login", "generate-report" };
+
+        try 
+        {
+            while (true)
+            {
+                // A. Randomize the scenario
+                string currentJobType = jobTypes[random.Next(jobTypes.Length)];
+                bool isError = random.Next(0, 100) < 10; // 10% chance of error
+                
+                // Randomize duration based on job type (Reports are slow, Login is fast)
+                int duration = currentJobType switch {
+                    "generate-report" => random.Next(2, 6), // 2-6s
+                    "api-login"       => random.Next(1, 3), // 1-3s
+                    _                 => random.Next(1, 5)  // others
+                };
+
+                // B. Start the Activity (Trace)
+                using (var activity = MyActivitySource.StartActivity(currentJobType))
+                {
+                    // Add semantic tags (good for tracing search)
+                    activity?.SetTag("job.type", currentJobType);
+                    activity?.SetTag("error", isError);
+
+                    // Simulate work
+                    await Task.Delay(TimeSpan.FromSeconds(duration));
+
+                    // C. Record Metrics (The new part!)
+                    
+                    // 1. Histogram: Record how long it took
+                    // We add tags to slice-and-dice data later (e.g. "Show me latency for 'checkout' only")
+                    JobDuration.Record(duration, 
+                        new KeyValuePair<string, object>("job.type", currentJobType),
+                        new KeyValuePair<string, object>("status", isError ? "error" : "success")
+                    );
+
+                    // 2. Counter: Increment the count
+                    JobCounter.Add(1, 
+                        new KeyValuePair<string, object>("job.type", currentJobType),
+                        new KeyValuePair<string, object>("status", isError ? "error" : "success")
+                    );
+
+                    // D. Log the result
+                    string logLevel = isError ? "Error" : "Information";
+                    string msg = isError ? "Job failed during processing" : "Job completed successfully";
+                    
+                    logger.Log(
+                        isError ? LogLevel.Error : LogLevel.Information,
+                        "{Message}. Type: {JobType}, Duration: {Duration}s", 
+                        msg, currentJobType, duration
+                    );
+                } 
+            }
+        }
+        catch (TaskCanceledException) {}
+    }
+}
+
+
+
+==============================================================================
+FILE NAME: docker-compose.yaml
+FILE PATH: C:\Users\KAWD\dev\grafana\docker-compose.yaml
+==============================================================================
+services:
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    networks:
+      - monitoring-network
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+networks:
+  monitoring-network:
+    external: true
+
+volumes:
+  grafana-data:
+
+
+
+==============================================================================
+FILE NAME: docker-compose.yaml
+FILE PATH: C:\Users\KAWD\dev\loki\docker-compose.yaml
+==============================================================================
+services:
+  loki:
+    image: grafana/loki:latest
+    container_name: loki
+    ports:
+      - "3100:3100"
+    # Make sure this command points to the mounted file
+    command: -config.file=/etc/loki/loki-config.yaml
+    networks:
+      - monitoring-network
+    volumes:
+      - loki-data:/loki
+      # Mount the config file you just created
+      - ./loki-config.yaml:/etc/loki/loki-config.yaml
+
+networks:
+  monitoring-network:
+    external: true
+
+volumes:
+  loki-data:
+
+
+
+==============================================================================
+FILE NAME: loki-config.yaml
+FILE PATH: C:\Users\KAWD\dev\loki\loki-config.yaml
+==============================================================================
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+
+common:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+  replication_factor: 1
+  path_prefix: /tmp/loki
+
+schema_config:
+  configs:
+    - from: 2020-10-24
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+storage_config:
+  filesystem:
+    directory: /tmp/loki/chunks
+
+# THIS IS THE IMPORTANT PART FOR OTLP
+limits_config:
+  allow_structured_metadata: true
+
+
+
+==============================================================================
+FILE NAME: docker-compose.yaml
+FILE PATH: C:\Users\KAWD\dev\otel_collector\docker-compose.yaml
+==============================================================================
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: otel-collector
+    command: ["--config=/etc/otel-config.yaml"]
+    volumes:
+      - ./otel-config.yaml:/etc/otel-config.yaml
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    networks:
+      - monitoring-network
+
+networks:
+  monitoring-network:
+    external: true
+
+
+
+==============================================================================
+FILE NAME: otel-config.yaml
+FILE PATH: C:\Users\KAWD\dev\otel_collector\otel-config.yaml
+==============================================================================
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+  resource:
+    attributes:
+      - key: service.name
+        action: upsert
+        value: "dummy-app-edge" # Let's tag it so we know it came from edge
+
+exporters:
+  # 4. NEW: Forward to Central Collector
+  otlp/central:
+    endpoint: "otel-central:4317" # Uses Docker internal DNS name
+    tls:
+      insecure: true
+
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [batch, resource]
+      exporters: [debug, otlp/central]
+    
+    metrics:
+      receivers: [otlp]
+      processors: [batch, resource]
+      exporters: [debug, otlp/central]
+
+
+
+==============================================================================
+FILE NAME: docker-compose.yaml
+FILE PATH: C:\Users\KAWD\dev\otel_collector_central\docker-compose.yaml
+==============================================================================
+services:
+  otel-central:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: otel-central
+    command: ["--config=/etc/otel-config.yaml"]
+    volumes:
+      - ./otel-config.yaml:/etc/otel-config.yaml
+    ports:
+      - "5317:4317" # Host port 5317 -> Container 4317
+      - "5318:4318" # Host port 5318 -> Container 4318
+    networks:
+      - monitoring-network
+
+networks:
+  monitoring-network:
+    external: true
+
+
+
+==============================================================================
+FILE NAME: otel-config.yaml
+FILE PATH: C:\Users\KAWD\dev\otel_collector_central\otel-config.yaml
+==============================================================================
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+  # Optional: Tag data so we know which agent processed it
+  #resource:
+  #  attributes:
+  #    - key: tier
+  #      value: "central-agent"
+  #      action: insert
+
+exporters:
+  # 1. Loki export
+  otlphttp/loki:
+    endpoint: "http://loki:3100/otlp"
+    tls:
+      insecure: true
+  
+  # 2. Debug export
+  debug:
+    verbosity: detailed
+
+  # 3. Prometheus Exporter (Scraping endpoint)
+  # This opens port 8889 inside the container for Prometheus to pull from
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      #processors: [batch, resource]
+      processors: [batch]
+      exporters: [debug, otlphttp/loki]
+    
+    metrics:
+      receivers: [otlp]
+      #processors: [batch, resource]
+      processors: [batch]
+      # Send metrics to Prometheus (Pull)
+      exporters: [debug, prometheus]
+
+
+
+==============================================================================
+FILE NAME: docker-compose.yaml
+FILE PATH: C:\Users\KAWD\dev\prometheus\docker-compose.yaml
+==============================================================================
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    # Command to point to config and set retention (optional)
+    command: 
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      # 1. Mount the configuration file
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml
+      # 2. Mount persistent storage for metrics
+      - prometheus-data:/prometheus
+    networks:
+      - monitoring-network
+
+volumes:
+  prometheus-data:
+
+networks:
+  monitoring-network:
+    external: true
+
+
+
+==============================================================================
+FILE NAME: prometheus.yaml
+FILE PATH: C:\Users\KAWD\dev\prometheus\prometheus.yaml
+==============================================================================
+global:
+  scrape_interval: 5s     # Scrape often for local dev (default is usually 1m)
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: 'otel-central'
+    static_configs:
+      # This assumes your collector container is named 'otel-collector'
+      # and is exposing the Prometheus exporter on port 8889
+      - targets: ['otel-central:8889']
+
+
+
+==============================================================================
+FILE NAME: docker-compose.yaml
+FILE PATH: C:\Users\KAWD\dev\docker-compose.yaml
+==============================================================================
+name: monitoring_stack
+
+# This pulls in all your services.
+# Since they all reference "external: true" for the network, 
+# they will all attach to "monitoring-network" seamlessly.
+include:
+  - grafana/docker-compose.yaml
+  - loki/docker-compose.yaml
+  - otel_collector/docker-compose.yaml
+  - otel_collector_central/docker-compose.yaml
+  - prometheus/docker-compose.yaml
+  - DummyApp/docker-compose.yaml
+
+services: {}
+
+
+

@@ -1,0 +1,14 @@
+name: monitoring_stack
+
+# This pulls in all your services.
+# Since they all reference "external: true" for the network, 
+# they will all attach to "monitoring-network" seamlessly.
+include:
+  - grafana/docker-compose.yaml
+  - loki/docker-compose.yaml
+  - otel_collector/docker-compose.yaml
+  - otel_collector_central/docker-compose.yaml
+  - prometheus/docker-compose.yaml
+  - DummyApp/docker-compose.yaml
+
+services: {}

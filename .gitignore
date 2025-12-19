@@ -1,0 +1,37 @@
+## .NET Core / .NET Build Folders ##
+[Bb]in/
+[Oo]bj/
+
+## Visual Studio & IDEs ##
+.vs/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+## NuGet ##
+*.nupkg
+# The packages folder can generally be ignored for PackageReference projects
+**/packages/
+!**/packages/build/
+
+## Test Results ##
+TestResults/
+*.trx
+
+## OS Generated Files ##
+.DS_Store
+Thumbs.db
+
+## Docker & Environment Secrets ##
+# IMPORTANT: Never commit .env files containing real secrets
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+
+## Application Settings ##
+# Ignore local development settings that might contain secrets
+appsettings.Development.json
+appsettings.Local.json

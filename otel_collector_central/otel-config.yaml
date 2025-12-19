@@ -1,0 +1,47 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+  # Optional: Tag data so we know which agent processed it
+  #resource:
+  #  attributes:
+  #    - key: tier
+  #      value: "central-agent"
+  #      action: insert
+
+exporters:
+  # 1. Loki export
+  otlphttp/loki:
+    endpoint: "http://loki:3100/otlp"
+    tls:
+      insecure: true
+  
+  # 2. Debug export
+  debug:
+    verbosity: detailed
+
+  # 3. Prometheus Exporter (Scraping endpoint)
+  # This opens port 8889 inside the container for Prometheus to pull from
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      #processors: [batch, resource]
+      processors: [batch]
+      exporters: [debug, otlphttp/loki]
+    
+    metrics:
+      receivers: [otlp]
+      #processors: [batch, resource]
+      processors: [batch]
+      # Send metrics to Prometheus (Pull)
+      exporters: [debug, prometheus]

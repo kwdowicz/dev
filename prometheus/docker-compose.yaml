@@ -1,0 +1,24 @@
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    # Command to point to config and set retention (optional)
+    command: 
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      # 1. Mount the configuration file
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml
+      # 2. Mount persistent storage for metrics
+      - prometheus-data:/prometheus
+    networks:
+      - monitoring-network
+
+volumes:
+  prometheus-data:
+
+networks:
+  monitoring-network:
+    external: true

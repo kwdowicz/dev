@@ -1,0 +1,16 @@
+services:
+  otel-central:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: otel-central
+    command: ["--config=/etc/otel-config.yaml"]
+    volumes:
+      - ./otel-config.yaml:/etc/otel-config.yaml
+    ports:
+      - "5317:4317" # Host port 5317 -> Container 4317
+      - "5318:4318" # Host port 5318 -> Container 4318
+    networks:
+      - monitoring-network
+
+networks:
+  monitoring-network:
+    external: true

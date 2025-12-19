@@ -1,0 +1,17 @@
+services:
+  dummy-app:
+    build: .
+    container_name: dummy-app-container
+    # Arguments passed to the application
+    command: ["-name", "container-instance-1"] 
+    environment:
+      # This points to your existing 'otel-collector' or 'otel-agent' service 
+      # on the shared network.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+    networks:
+      - monitoring-network
+
+# Connect to the existing external network
+networks:
+  monitoring-network:
+    external: true
